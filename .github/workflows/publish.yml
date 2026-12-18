@@ -1,8 +1,4 @@
 name: Publish to NPM
-# El nombre de este workflow ("Publish to NPM") es contrato: deploy-docs.yml
-# se dispara sobre `workflow_run` matcheando este nombre exacto. Si se
-# renombra, hay que actualizar el `workflows:` de deploy-docs.yml o el deploy
-# de la docs deja de dispararse (sin error visible).
 on:
   # Te permite ejecutarlo manualmente desde la pestaña "Actions"
   workflow_dispatch:
@@ -10,25 +6,59 @@ on:
   release:
     types: [published]
 
+# Sin permisos por defecto: cada job declara solo los que usa.
+permissions: {}
+
 jobs:
+  # Instala dependencias (y sus scripts) y arma el tarball SIN acceso al token OIDC.
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Actions fijadas por SHA de commit (los tags son mutables); Dependabot las actualiza.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Sin `version:` a propósito: la action lee el campo `packageManager` de
+      # package.json, que es la única fuente de verdad de la versión de pnpm.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          # Sin caché en un workflow que publica (cache poisoning).
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      # --pack-destination no crea la carpeta.
+      - run: mkdir -p pkg && npm pack --pack-destination pkg
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: pkg/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  # Publica el tarball de `build`. Sin checkout ni instalación: no corre código del proyecto
+  # ni de sus dependencias en el job que puede pedir el token OIDC.
   publish:
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       id-token: write
-      contents: read
     steps:
-      - uses: actions/checkout@v5
-      # Sin `version:` a propósito: la action lee el campo `packageManager` de
-      # package.json, que es la única fuente de verdad de la versión de pnpm.
-      # Hardcodear una versión acá reintroduce el skew dev/CI.
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
-      
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: pkg
+
       - run: npm --version
 
       - name: Validate Trusted Publisher context
@@ -44,9 +74,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          pkg_name="$(node -p "require('./package.json').name")"
+          shopt -s nullglob
+          tarballs=(pkg/*.tgz)
+          if [[ ${#tarballs[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one tarball in pkg/, found ${#tarballs[@]}."
+            exit 1
+          fi
+          tarball="${tarballs[0]}"
+
+          pkg_name="$(tar -xzOf "$tarball" package/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).name")"
           repo_owner="${GITHUB_REPOSITORY_OWNER,,}"
 
+          echo "Tarball: $tarball"
           echo "Package name: $pkg_name"
           echo "Repository: $GITHUB_REPOSITORY"
           echo "Workflow ref: $GITHUB_WORKFLOW_REF"
@@ -89,6 +128,26 @@ jobs:
           '
 
           echo "Trusted Publisher preflight checks passed."
-      
+
       # Trusted Publisher (OIDC): no usa NPM_TOKEN
-      - run: npm publish --provenance --access public
+      - name: Publish tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          # El ./ es obligatorio: sin él npm lee "pkg/x.tgz" como el atajo de GitHub owner/repo.
+          npm publish ./pkg/*.tgz --provenance --access public
+
+  # Deploy de la docs, en el mismo run y solo tras un publish exitoso de una release
+  # (un workflow_dispatch del publish no deploya). Reemplaza el trigger workflow_run.
+  deploy-docs:
+    needs: publish
+    if: github.event_name == 'release'
+    permissions:
+      contents: read
+    # Sintaxis self-repository ($/): no depende del filesystem del runner y GitHub la
+    # trata como referencia fijada (política sha_pinning_required).
+    uses: $/.github/workflows/deploy-docs.yml
+    secrets:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}

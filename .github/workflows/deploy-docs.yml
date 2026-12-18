@@ -1,44 +1,46 @@
 name: Deploy Docs to Hostinger
 
-# Se dispara al completarse "Publish to NPM" (workflow_run), no en paralelo con
-# release: published. Así la web solo se actualiza si el publish a npm terminó
-# en success, nunca cuando el publish falló o desde estados intermedios de
-# main. Si se renombra el workflow "Publish to NPM", hay que actualizar el
-# `workflows:` de abajo o este trigger deja de dispararse silenciosamente.
+# Workflow reutilizable. Dos formas de correr:
+# - workflow_call: lo invoca el job `deploy-docs` de publish.yml, con `needs: publish`
+#   y solo en releases, así la web solo se actualiza si el publish a npm terminó en
+#   success. En ese caso github.sha es el commit del tag publicado.
+# - workflow_dispatch: re-deploy manual desde la pestaña Actions (fallback), sobre la
+#   ref elegida.
 on:
-  workflow_run:
-    workflows: ["Publish to NPM"]
-    types: [completed]
-  # Permite re-deployar manualmente desde la pestaña Actions (fallback).
+  workflow_call:
+    secrets:
+      SSH_HOST:
+        required: true
+      SSH_USER:
+        required: true
+      SSH_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
 
-concurrency:
-  group: deploy-docs
-  cancel-in-progress: true
+# Sin permisos por defecto: cada job declara solo los que usa.
+permissions: {}
 
 jobs:
-  deploy:
+  # Buildea lib + docs SIN acceso a los secretos SSH: los scripts de instalación de
+  # las dependencias corren acá, nunca en el job que tiene la clave.
+  build-docs:
     runs-on: ubuntu-latest
-    # Corre con workflow_dispatch (manual), o con workflow_run solo si el
-    # publish terminó en success y fue disparado por una release (un publish
-    # manual sobre main no debe deployar docs).
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'release')
+    permissions:
+      contents: read
     steps:
-      # checkout del commit del tag publicado (head_sha del run del publish);
-      # con workflow_dispatch, github.ref cubre el comportamiento manual.
-      - uses: actions/checkout@v5
+      # Actions fijadas por SHA de commit (los tags son mutables); Dependabot las actualiza.
+      # Checkout por defecto: commit del tag (workflow_call) o la ref elegida (dispatch).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          persist-credentials: false
 
       # Sin `version:` a propósito: la action lee el campo `packageManager` de
       # package.json, que es la única fuente de verdad de la versión de pnpm.
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       # 1. Buildear la librería: docs la consume vía file:.. (su dist/).
       - run: pnpm install --frozen-lockfile
@@ -51,8 +53,30 @@ jobs:
         env:
           DOCS_BASE: ${{ vars.DOCS_BASE || '/' }}
         run: |
-          npm install
+          npm ci
           npm run build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-dist
+          path: docs/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Sube docs/dist por SSH. Sin checkout ni instalación: el único código que corre
+  # con la clave es el de este archivo.
+  deploy:
+    needs: build-docs
+    runs-on: ubuntu-latest
+    permissions: {}
+    concurrency:
+      group: deploy-docs
+      cancel-in-progress: true
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-dist
+          path: docs/dist
 
       # 3. Subir docs/dist al servidor Hostinger por SSH (rsync sobre SSH).
       #    Secrets requeridos (Settings → Secrets and variables → Actions):
@@ -62,10 +86,15 @@ jobs:
       #    Variables:
       #      SSH_PORT         puerto SSH (opcional, default 22)
       #      SSH_TARGET       carpeta destino en el server (p. ej. /home/user/htdocs/docs)
+      #    Todo llega por env: nada se interpola con ${{ }} dentro del script.
       - name: Setup SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
 
           # ssh-keyscan puede fallar por inestabilidad transitoria del server
@@ -75,7 +104,7 @@ jobs:
           max_attempts=5
           wait_seconds=10
           for attempt in $(seq 1 "$max_attempts"); do
-            if ssh-keyscan -T 15 -p "${{ vars.SSH_PORT || 22 }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts; then
+            if ssh-keyscan -T 15 -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts; then
               if [ -s ~/.ssh/known_hosts ]; then
                 break
               fi
@@ -91,14 +120,19 @@ jobs:
           fi
 
       - name: Deploy via rsync over SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+          SSH_TARGET: ${{ vars.SSH_TARGET }}
         run: |
           max_attempts=3
           wait_seconds=10
           attempt=1
           until rsync -avz --delete \
-            -e "ssh -i ~/.ssh/deploy_key -p ${{ vars.SSH_PORT || 22 }}" \
+            -e "ssh -i $HOME/.ssh/deploy_key -p $SSH_PORT" \
             docs/dist/ \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:${{ vars.SSH_TARGET }}/"; do
+            "$SSH_USER@$SSH_HOST:$SSH_TARGET/"; do
             if [ "$attempt" -ge "$max_attempts" ]; then
               echo "::error::rsync falló tras $max_attempts intentos"
               exit 1
