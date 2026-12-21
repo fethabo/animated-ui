@@ -36,3 +36,22 @@ de modo que nunca muestre una versión que no existe en npm.
 
 - **WHEN** el workflow de publish se dispara manualmente (`workflow_dispatch`)
 - **THEN** el deploy de la docs NO SHALL ejecutarse desde ese run
+
+### Requirement: El build produce un sitio estático con fallback SPA para URLs limpias
+
+`docs/` SHALL buildear a un directorio estático autocontenido servible por un
+servidor web con fallback SPA (rutas no-archivo → `index.html`), de modo que las
+rutas de la SPA (`/es/components/<slug>`) funcionen con acceso directo y recarga
+sin 404. El repo SHALL incluir la configuración de fallback documentada para el
+servidor objetivo (nginx `try_files`). El sitio NO SHALL depender de archivos
+ocultos (como `.htaccess`), porque el artifact del deploy no los incluye.
+
+#### Scenario: Recarga de una ruta profunda en el hosting
+
+- **WHEN** el usuario recarga `https://<host>/en/components/marquee` en el servidor de producción
+- **THEN** el servidor SHALL responder `index.html` y la app SHALL renderizar la vista de Marquee (no un 404)
+
+#### Scenario: Configuración de servidor incluida en el repo
+
+- **WHEN** un mantenedor prepara el servidor
+- **THEN** el repo SHALL proveer un ejemplo de configuración con el fallback SPA (`deploy/nginx.conf.example`) que documente el `root` y el `try_files`
