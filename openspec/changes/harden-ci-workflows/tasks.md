@@ -25,9 +25,10 @@
 ## 5. Integración
 
 - [x] 5.1 Commitear, pushear la rama `ci/harden-ci-workflows` y abrir el PR; verificar que los checks `test`, `docs`, `audit` y `zizmor` pasan en el PR
-- [ ] 5.2 (Manual, usuario) Después del merge, crear un ruleset para `main` con PR obligatorio y los cuatro checks requeridos; verificar con `gh api repos/fethabo/animated-ui/rulesets/<id>` las reglas `pull_request` y `required_status_checks`
-- [ ] 5.3 Smoke test de publish: con `npm view @fethabo/animated-ui version` igual a la versión de `main`, correr `gh workflow run publish.yml --ref main`; verificar que `build` pasa, que `publish` falla solo por "cannot publish over" y que `deploy-docs` queda skipped
-- [ ] 5.4 Smoke test de deploy: `gh workflow run deploy-docs.yml --ref main`; verificar que `build-docs` y `deploy` pasan y que el sitio sigue mostrando 0.8.0
+- [x] 5.2 (Manual, usuario) Después del merge, crear un ruleset para `main` con PR obligatorio y los cuatro checks requeridos; verificar con `gh api repos/fethabo/animated-ui/rulesets/<id>` las reglas `pull_request` y `required_status_checks`
+- [x] 5.3 Smoke test de publish: con `npm view @fethabo/animated-ui version` igual a la versión de `main`, correr `gh workflow run publish.yml --ref main`; verificar que `build` pasa, que `publish` falla solo por "cannot publish over" y que `deploy-docs` queda skipped
+- [x] 5.4 Smoke test de deploy: `gh workflow run deploy-docs.yml --ref main`; verificar que `build-docs` y `deploy` pasan y que el sitio sigue mostrando 0.8.0
+- [x] 5.5 Borrar `docs/public/.htaccess` (el smoke test de 5.4 mostró que el artifact no lo incluye y `rsync --delete` lo borraba del server; el server es nginx y no lo usa) y quitar el `.htaccess` del requirement de fallback SPA en la spec `docs-deploy`
 
 ## Workflow follow-up
 

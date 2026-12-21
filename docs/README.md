@@ -91,5 +91,6 @@ SSH_HOST=123.45.67.89 SSH_USER=usuario \
 Buildea y sube `docs/dist` por SFTP. (En vez de `SSH_KEY` se puede usar
 `SSH_PASSWORD`.)
 
-> El build también copia un `public/.htaccess` (fallback SPA para Apache). En
-> nginx no se usa: el routing lo resuelve el `try_files` del paso 1.
+> El servidor es nginx: el fallback SPA lo resuelve el `try_files` del paso 1.
+> No hay `.htaccess`: Apache no se usa, y el artifact del deploy automático no
+> incluye archivos ocultos, así que nada en `public/` puede depender de uno.

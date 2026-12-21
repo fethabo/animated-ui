@@ -67,6 +67,10 @@ Cada paso de shell nuevo se prueba con el comando exacto, desde el mismo directo
 ### D7. Ruleset nuevo, después del primer run verde
 `animated-ui` no tiene protección en `main`. Se crea un ruleset como el de tagman: PR obligatorio y los checks `test`, `docs`, `audit` y `zizmor` como requeridos. Va después del merge, cuando los checks ya corrieron y aparecen en el buscador.
 
+### D8. Sin `.htaccess`: el artifact no lleva archivos ocultos
+
+`actions/upload-artifact` excluye archivos ocultos por defecto. En el smoke test de deploy, `docs/public/.htaccess` no viajó en `docs-dist` y `rsync --delete` lo borró del server. No hubo impacto: el server es nginx, que no lee `.htaccess`, y las rutas profundas siguen respondiendo 200 por el `try_files`. Se borra el archivo y se quita de la spec en vez de agregar `include-hidden-files: true`, que subiría al server cualquier dotfile que termine en `docs/dist`.
+
 ## Risks / Trade-offs
 
 - [El deploy real solo se ejercita con un release o un dispatch, y un dispatch deploya a producción] → el smoke test usa `workflow_dispatch` de `deploy-docs.yml` desde `main`. `main` difiere de 0.8.0 solo en tooling, así que el sitio resultante es el mismo de 0.8.0.
